@@ -1,4 +1,5 @@
 import importlib.util
+import time
 from pathlib import Path
 
 import cv2
@@ -68,6 +69,8 @@ def _stack_fast_ring(img):
         ]
         for dx, dy in FAST_RING_OFFSETS
     ], axis=0).astype(np.int16)
+    print(f"center shape: {center.shape}")
+    print(f"ring shape: {ring.shape}")
     return center, ring
 
 
@@ -357,10 +360,81 @@ def orb_detect_and_compute_dsp(
     return keypoints, descriptors
 
 
-def compare_fast_detectors(img, threshold=20):
-    ref_kps = ORB_REF.fast_detect_aligned_cv2(img, threshold=threshold, nonmax_suppression=True)
-    dsp_kps = fast_detect_vectorized_dsp(img, threshold=threshold, nonmax_suppression=True)
+def _as_gray(img):
+    if img is None:
+        raise ValueError("Expected a valid image, got None")
+    if img.ndim == 3:
+        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return img
+
+
+def _draw_keypoints(img, keypoints):
+    if img.ndim == 2:
+        canvas = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    else:
+        canvas = img.copy()
+    return cv2.drawKeypoints(
+        canvas,
+        keypoints,
+        None,
+        color=(0, 255, 0),
+        flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS,
+    )
+
+
+def compare_fast_detectors(img, threshold=20, save_dir="outputs"):
+    gray = _as_gray(img)
+
+    ref_start = time.perf_counter()
+    ref_kps = ORB_REF.fast_detect_aligned_cv2(gray, threshold=threshold, nonmax_suppression=True)
+    ref_time_ms = (time.perf_counter() - ref_start) * 1000.0
+
+    dsp_start = time.perf_counter()
+    dsp_kps = fast_detect_vectorized_dsp(gray, threshold=threshold, nonmax_suppression=True)
+    dsp_time_ms = (time.perf_counter() - dsp_start) * 1000.0
+
+    opencv_fast = cv2.FastFeatureDetector_create(
+        threshold=threshold,
+        nonmaxSuppression=True,
+        type=cv2.FAST_FEATURE_DETECTOR_TYPE_9_16,
+    )
+    opencv_start = time.perf_counter()
+    opencv_kps = opencv_fast.detect(gray, None)
+    opencv_time_ms = (time.perf_counter() - opencv_start) * 1000.0
+
+    save_dir = Path(save_dir)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    ref_vis_path = save_dir / "fast_ref_keypoints.png"
+    dsp_vis_path = save_dir / "fast_dsp_keypoints.png"
+    opencv_vis_path = save_dir / "fast_opencv_keypoints.png"
+    cv2.imwrite(str(ref_vis_path), _draw_keypoints(img, ref_kps))
+    cv2.imwrite(str(dsp_vis_path), _draw_keypoints(img, dsp_kps))
+    cv2.imwrite(str(opencv_vis_path), _draw_keypoints(img, opencv_kps))
+
     return {
         "reference_count": len(ref_kps),
         "dsp_count": len(dsp_kps),
+        "opencv_count": len(opencv_kps),
+        "reference_time_ms": ref_time_ms,
+        "dsp_time_ms": dsp_time_ms,
+        "opencv_time_ms": opencv_time_ms,
+        "reference_vis_path": str(ref_vis_path),
+        "dsp_vis_path": str(dsp_vis_path),
+        "opencv_vis_path": str(opencv_vis_path),
     }
+
+if __name__ == "__main__":
+    data_path = "/home/william/extdisk/data/motorEV/20260122/20260123-zbd-h265/color/76947264.0.png"
+    im = cv2.imread(data_path)
+    img = im.copy()
+    img = cv2.resize(im, (0,0), fx=0.5, fy=0.5)
+    cmp = compare_fast_detectors(img)
+    print(f"reference count: {cmp['reference_count']}")
+    print(f"reference time: {cmp['reference_time_ms']:.3f} ms")
+    print(f"reference visualization: {cmp['reference_vis_path']}")
+    print(f"dsp version count: {cmp['dsp_count']}")
+    print(f"dsp version time: {cmp['dsp_time_ms']:.3f} ms")
+    print(f"dsp visualization: {cmp['dsp_vis_path']}")
+    print(f"opencv count: {cmp['opencv_count']}")
+    print(f"opencv time: {cmp['opencv_time_ms']:.3f} ms")
+    print(f"opencv visualization: {cmp['opencv_vis_path']}")
